@@ -14,7 +14,7 @@ import { exec, spawn, spawnSync } from 'node:child_process';
 import { DOSSIER_FILE, applyAssetMap, checkAssetMap, collectAssetEvidence, normalizeAssetMap, parseDossier, renderEvidenceFiles } from './asset_workbook.mjs';
 import { WASH_MAP_FILE, addressTable, applyRenames, checkWashMap, normalizeWashMap, washCheck } from './wash_check.mjs';
 import { REVIEW_FILE, THRESHOLDS, deliverCheck } from './deliver_check.mjs';
-import { PLACE_PROP_DESIGN_FILE, assetListJson, buildCatalogIndex, collectAssets, lookStylingTemplate, isClothingVariantName, lookTableCompleteness, lookTableIssues, lookTableJson, washRedesignIssues, mergeLookStylings, mergePlacePropDesigns, propBudget, propBudgetNote, placePropTemplate, propNameIssues, renderAssetList } from './asset_export.mjs';
+import { PLACE_PROP_DESIGN_FILE, assetListJson, buildCatalogIndex, collectAssets, duplicateLookIssues, lookStylingTemplate, isClothingVariantName, lookTableCompleteness, lookTableIssues, lookTableJson, washRedesignIssues, mergeLookStylings, mergePlacePropDesigns, propBudget, propBudgetNote, placePropTemplate, propNameIssues, renderAssetList } from './asset_export.mjs';
 import { ASSET_SEMANTIC_REVIEW_FILE, ASSET_SEMANTIC_PENDING_FILE, semanticReviewTemplate, applyAssetSemanticReview, assetImageSemantics } from './asset_semantics.mjs';
 import { VARIANT_CANDIDATE_FILE, VARIANT_DECISION_FILE, buildCandidates, checkAgainstScript, decisionTemplate, nameResolver, renderCandidates, scanAppearanceSignals, strongSignals } from './variant_candidates.mjs';
 import { ROLE_DECISION_FILE, ROLE_REVIEW_FILE, isDescriptiveName, pendingRoleReviews, placeLikeRoleNames, renderRoleReview, roleDecisionTemplate, rolesNeedingReview } from './merge_review.mjs';
@@ -245,7 +245,7 @@ import { annotateDurations, shiftWaivers } from './durations.mjs';
 //                    Agent 自己能读懂视频时应自行分析，不调本命令。
 // v2.3.1 2026-09-13  视频一律走平台反推：禁止 Agent 用抽音频/转写/抽帧代替(只有台词没画面,
 //                    洗出剧本乱改动大)；移除"能读懂视频就自己分析"的引导口径。
-const VERSION = '2.40.1';
+const VERSION = '2.40.2';
 // 每个请求都带上版本号：平台日志(nginx UA 列)据此看出客户在用哪一版、有没有人在用改包版。
 const CLI_UA = `chenyu-pro-cli/${VERSION} node/${process.versions.node}`;
 
@@ -3995,7 +3995,7 @@ function cmdHelp() {
   chenyu deliver-check --dir <剧本目录> --source <分析稿目录>   交付门：机器指标+审核结论.json(剧情完整/对话称呼/剧情逻辑)，列出下一轮要做的事，迭代到 DELIVERY_PASS
 
   市场: ${Object.entries(MARKETS).map(([k, v]) => k + '=' + v).join(' ')}
-  升级: irm https://raw.githubusercontent.com/hieason4567-jpg/chenyu-pro-skill/main/install.ps1 | iex`);
+  升级: irm https://raw.githubusercontent.com/hieason4567-jpg/chenyu-gate-skill/main/install.ps1 | iex`);
 }
 
 
@@ -4511,17 +4511,37 @@ async function cmdLooksConvert() {
   }
 
   let table;
+  const mergedLooks = [];
   if (raw.schema === 'chenyu.look-table/v1') {
     table = raw;
   } else {
     const characters = (raw.characters || []).map((c) => {
-      const looks = (c.looks || []).map((l) => ({
-        variant: lcCleanVariant(l.label || l.variant),
-        appearance: [l.sourceFacts, l.suggestion].filter(Boolean).join('；').trim() || String(c.sourceAppearance || '').trim(),
-        episodes: lcEpisodes(l.episodes, c.appearanceEpisodes),
-        reason: '',
-      })).filter((l) => l.variant);
       const override = mains.get(c.name);
+      const looks = [];
+      const byEvidence = new Map();
+      for (const row of c.looks || []) {
+        const variant = lcCleanVariant(row.label || row.variant);
+        if (!variant) continue;
+        const sourceFacts = String(row.sourceFacts || '').trim();
+        const suggestion = String(row.suggestion || '').trim();
+        const appearance = [sourceFacts, suggestion].filter(Boolean).join('；') || String(c.sourceAppearance || '').trim();
+        const episodes = lcEpisodes(row.episodes, c.appearanceEpisodes);
+        // Character-wide appearance is only a fallback, not evidence that two looks match.
+        const evidence = sourceFacts ? JSON.stringify([sourceFacts, suggestion]) : '';
+        const existing = evidence ? byEvidence.get(evidence) : null;
+        if (existing) {
+          existing.variants.add(variant);
+          if (variant === override) existing.look.variant = variant;
+          existing.look.episodes = [...new Set([...existing.look.episodes, ...episodes])].sort((a, b) => a - b);
+          continue;
+        }
+        const look = { variant, appearance, episodes, reason: '' };
+        looks.push(look);
+        if (evidence) byEvidence.set(evidence, { look, variants: new Set([variant]) });
+      }
+      for (const { look, variants } of byEvidence.values()) {
+        for (const from of variants) if (from !== look.variant) mergedLooks.push({ name: c.name, from, to: look.variant });
+      }
       const idx = override ? looks.findIndex((l) => l.variant === override) : 0;
       looks.forEach((l, i) => { l.main = i === (idx >= 0 ? idx : 0); });
       return { name: c.name, kind: c.kind === 'group' ? 'group' : c.kind === 'creature' ? 'creature' : 'human', looks };
@@ -4549,6 +4569,11 @@ async function cmdLooksConvert() {
       if (LC_TAG_FORBIDDEN.test(l.variant)) warns.push(`变体名「${l.variant}」含方括号/空格/连字符`);
       if (!l.appearance) warns.push(`[${c.name}-${l.variant}] 没写外观`);
     }
+  }
+  if (Array.isArray(table.characters)) warns.push(...duplicateLookIssues(table));
+  if (mergedLooks.length) {
+    console.log(`同角色外观证据完全一致，已合并 ${mergedLooks.length} 个提取条目。`);
+    for (const { name, from, to } of mergedLooks) console.log(`  [${name}-${from}] → [${name}-${to}]`);
   }
 
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });

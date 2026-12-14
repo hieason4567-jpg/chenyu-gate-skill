@@ -1,4 +1,4 @@
-# 辰屿技能 v2.40.0 一行安装（Windows）：
+# 辰屿技能 v2.40.2 一行安装（Windows）：
 #   irm https://raw.githubusercontent.com/hieason4567-jpg/chenyu-gate-skill/main/install.ps1 | iex
 # 合并版：原 chenyu-pro + chenyu-gate 合为一个技能 chenyu。
 # 装到 Codex + Claude Code 的 skills 目录，并创建全局命令 chenyu（另附 chenyu-pro / chenyu-gate 兼容命令）。需 Node 18+。
@@ -63,7 +63,7 @@ if ($userPath -notlike "*$binDir*") {
 }
 
 Write-Host ""
-Write-Host "Install complete (chenyu v2.40.0)." -ForegroundColor Green
+Write-Host "Install complete (chenyu v2.40.2)." -ForegroundColor Green
 # 使用说明：node 直接写终端（不经过管道，避免 PowerShell 把中文转成乱码）
 & node $cliPath guide
 # 不要 exit：用 irm | iex 运行时 exit 会直接关掉用户的 PowerShell 窗口，看不到安装结果

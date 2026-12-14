@@ -462,12 +462,30 @@ export function lookTableCompleteness(table, { episodes = [], requireDesign = tr
   return issues;
 }
 
-// 形象表体检：没写外观的形象、非主形象没写原因
+// 形象表体检：外观、变体依据和同角色的重复外观。
 export function lookTableIssues(table) {
-  const issues = [];
+  const issues = duplicateLookIssues(table);
   for (const c of table.characters) for (const l of c.looks) {
     if (!l.appearance) issues.push(`${l.tag} 没写外观（审核结论 looks 补 appearance：年龄段、发型、样貌、服装）`);
-    if (!l.main && !l.reason) issues.push(`${l.tag} 不是主形象但没写因何而变（【形象】括号里写剧情原因：伪装/回忆/受伤/变身…；没有剧情原因的日常换装并入主形象）`);
+    if (!l.main && !l.reason) issues.push(`${l.tag} 不是主形象但没写因何而变（核对伪装、回忆、受伤或变身等依据；没有可见造型变化时沿用原形象）`);
+  }
+  return issues;
+}
+
+export function duplicateLookIssues(table) {
+  const issues = [];
+  for (const c of table.characters) {
+    const seen = new Map();
+    for (const l of c.looks || []) {
+      const tag = l.tag || `[${c.name}-${l.variant}]`;
+      const appearance = String(l.appearance || '').trim();
+      const previous = appearance && seen.get(appearance);
+      if (previous && previous !== tag) {
+        issues.push(`${previous} 与 ${tag} 的外观描述相同。请核对实际造型，确认同一造型后统一剧本【形象】标签和逐场引用，再重新导出。`);
+      } else if (appearance) {
+        seen.set(appearance, tag);
+      }
+    }
   }
   return issues;
 }
